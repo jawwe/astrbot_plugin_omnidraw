@@ -60,6 +60,12 @@ from .core.persona_manager import PersonaManager
 from .core.prompt_optimizer import PromptOptimizer
 from .core.video_manager import VideoManager
 from .models import PLUGIN_AUTHOR, PLUGIN_NAME, PLUGIN_VERSION, PluginConfig
+from .providers.base import (
+    build_models_endpoint,
+    extract_error_message,
+    extract_model_ids,
+    summarize_response_text_for_log,
+)
 from .utils import handle_errors, save_image_bytes, split_data_url
 
 PAGE_PREVIEW_IMAGE_BYTES = 80 * 1024 * 1024
@@ -135,6 +141,12 @@ class OmniDrawPlugin(Star):
             self.save_config_handler,
             ["POST"],
             "保存万象画卷配置",
+        )
+        self.context.register_web_api(
+            f"/{PLUGIN_NAME}/fetch_models",
+            self.fetch_models_handler,
+            ["POST"],
+            "根据节点配置获取模型列表",
         )
         self.context.register_web_api(
             f"/{PLUGIN_NAME}/get_usage_stats",
@@ -624,6 +636,47 @@ class OmniDrawPlugin(Star):
         self._refresh_from_native_config_if_changed()
         stats = await asyncio.to_thread(self._cache_stats_for_page)
         return jsonify({"success": True, "stats": stats})
+
+    async def fetch_models_handler(self):
+        payload = await request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"success": False, "message": "请求体必须是 JSON 对象。"}), 400
+
+        base_url = str(payload.get("base_url", "") or "").strip()
+        api_key = str(payload.get("api_key", "") or "").strip()
+        api_type = str(payload.get("api_type", "") or "").strip()
+        endpoint = build_models_endpoint(base_url)
+        if not endpoint or not api_key:
+            return jsonify({"success": False, "message": "请先填写 Base URL 和 API Key。"}), 400
+
+        headers = {"Accept": "application/json"}
+        if api_type == "gemini_official":
+            headers["x-goog-api-key"] = api_key
+        else:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        try:
+            timeout = aiohttp.ClientTimeout(total=30)
+            async with aiohttp.ClientSession() as session:
+                async with session.get(endpoint, headers=headers, timeout=timeout) as response:
+                    response_text = await response.text()
+                    if response.status != 200:
+                        raise RuntimeError(f"HTTP {response.status}: {extract_error_message(response_text)}")
+                    try:
+                        response_payload = json.loads(response_text)
+                    except json.JSONDecodeError as exc:
+                        raise RuntimeError("模型接口未返回有效 JSON。") from exc
+        except Exception as exc:
+            logger.warning(
+                "[OmniDraw] 拉取模型列表失败: "
+                + summarize_response_text_for_log(str(exc), max_string_length=300)
+            )
+            return jsonify({"success": False, "message": f"拉取模型失败: {exc}"}), 502
+
+        models = extract_model_ids(response_payload)
+        if not models:
+            return jsonify({"success": False, "message": "接口返回成功，但未找到模型 ID。"}), 502
+        return jsonify({"success": True, "models": models, "count": len(models)})
 
     def _config_for_page(self) -> Dict[str, Any]:
         self._page_image_tokens.clear()

@@ -118,6 +118,44 @@ def build_video_generations_endpoint(base_url: str) -> str:
     return f"{base_url}/videos/generations"
 
 
+def build_models_endpoint(base_url: str) -> str:
+    base_url = strip_known_endpoint_path(base_url)
+    if not base_url:
+        return ""
+    if base_url.lower().endswith("/models"):
+        return base_url
+    if re.search(r"/v\d+(?:beta\d*)?$", base_url, re.IGNORECASE):
+        return f"{base_url}/models"
+    return f"{base_url}/v1/models"
+
+
+def extract_model_ids(payload: Any) -> List[str]:
+    if not isinstance(payload, dict):
+        return []
+    raw_models = payload.get("data")
+    if not isinstance(raw_models, list):
+        raw_models = payload.get("models")
+    if not isinstance(raw_models, list):
+        return []
+
+    model_ids = []
+    seen = set()
+    for item in raw_models:
+        if isinstance(item, str):
+            model_id = item
+        elif isinstance(item, dict):
+            model_id = item.get("id") or item.get("name") or item.get("model")
+        else:
+            continue
+        model_id = str(model_id or "").strip()
+        if model_id.startswith("models/"):
+            model_id = model_id[len("models/"):]
+        if model_id and model_id not in seen:
+            seen.add(model_id)
+            model_ids.append(model_id)
+    return model_ids
+
+
 def next_api_key(provider_id: str, api_keys: List[str]) -> str:
     keys = [str(key).strip() for key in api_keys if str(key).strip()]
     if not provider_id or not keys:

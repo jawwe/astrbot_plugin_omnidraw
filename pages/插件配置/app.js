@@ -88,6 +88,7 @@ const bridge = window.AstrBotPluginPage || {
     )),
     apiPost: async (name, payload) => {
         console.info(`[OmniDraw local preview] ${name}`, payload);
+        if (name === "fetch_models") return { success: true, models: ["gpt-image-2", "gpt-image-1"] };
         return { success: true, stats: mockCacheStats, cleanup: { deleted_count: 0, human_deleted_size: "0 B" } };
     }
 };
@@ -849,6 +850,9 @@ function renderProviderCard(p, i, isVideo) {
     const prefix = isVideo ? "vid" : "prov";
     const delAction = isVideo ? "del-video-provider" : "del-provider";
     const addModelAction = isVideo ? "add-vid-model" : "add-prov-model";
+    const fetchModelsButton = isVideo
+        ? ""
+        : `<button data-action="fetch-prov-models" data-index="${i}" class="btn-glass-secondary" type="button">自动拉取</button>`;
     const delModelAction = isVideo ? "del-vid-model" : "del-prov-model";
     const modelInputId = isVideo ? `new-model-vid-${i}` : `new-model-img-${i}`;
     const modes = isVideo
@@ -897,6 +901,7 @@ function renderProviderCard(p, i, isVideo) {
                     <div class="model-row">
                         <input type="text" class="input-glass" id="${modelInputId}" data-model-input="${isVideo ? "video" : "image"}" data-index="${i}" placeholder="${isVideo ? "输入视频模型名称" : "输入新模型名称"}">
                         <button data-action="${addModelAction}" data-index="${i}" class="btn-glass-secondary" type="button">添加模型</button>
+                        ${fetchModelsButton}
                     </div>
                 </div>
                 <div class="form-group">
@@ -1114,6 +1119,40 @@ function addModel(kind, idx) {
     setDirty();
 }
 
+async function fetchProviderModels(idx, btn) {
+    const provider = state.providers[idx];
+    const apiKey = String(provider?.api_keys || "")
+        .split(/[\r\n,]+/)
+        .map((item) => item.trim())
+        .find(Boolean) || "";
+    if (!String(provider?.base_url || "").trim() || !apiKey) {
+        showToast("请先填写接口地址和 API Key", "error");
+        return;
+    }
+
+    const originalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "拉取中...";
+    try {
+        const res = await bridge.apiPost("fetch_models", {
+            base_url: provider.base_url,
+            api_key: apiKey,
+            api_type: provider.api_type
+        });
+        if (!res?.success || !Array.isArray(res.models)) throw new Error(res?.message || "拉取模型失败");
+        provider.available_models = mergeUniqueModels(res.models, provider.model ? [provider.model] : []);
+        if (!provider.model) provider.model = provider.available_models[0] || "";
+        renderProviders();
+        setDirty();
+        showToast(`已拉取 ${res.models.length} 个模型`);
+    } catch (error) {
+        showToast(error?.message || "拉取模型失败", "error");
+    } finally {
+        btn.disabled = false;
+        btn.textContent = originalText;
+    }
+}
+
 function switchPersona(index) {
     const profiles = state.persona_config.profiles || [];
     if (!profiles[index]) return;
@@ -1289,6 +1328,10 @@ function setupEventDelegation() {
         }
         if (act === "add-prov-model") addModel("image", idx);
         if (act === "add-vid-model") addModel("video", idx);
+        if (act === "fetch-prov-models") {
+            fetchProviderModels(idx, btn);
+            return;
+        }
         if (act === "del-prov-model") {
             const modelIdx = parseInt(btn.getAttribute("data-midx"), 10);
             const removed = state.providers[idx].available_models.splice(modelIdx, 1)[0];

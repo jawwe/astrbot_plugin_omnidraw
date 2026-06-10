@@ -142,6 +142,8 @@ OmniDrawPlugin = main_module.OmniDrawPlugin
 VideoManager = video_manager_module.VideoManager
 extract_error_message = base_module.extract_error_message
 extract_image_url_from_response = base_module.extract_image_url_from_response
+build_models_endpoint = base_module.build_models_endpoint
+extract_model_ids = base_module.extract_model_ids
 is_complete_endpoint_url = base_module.is_complete_endpoint_url
 summarize_payload_for_log = base_module.summarize_payload_for_log
 summarize_text_for_log = base_module.summarize_text_for_log
@@ -197,6 +199,28 @@ class FakeSession:
 
 
 class CustomEndpointHelpersTest(unittest.TestCase):
+    def test_builds_models_endpoint_from_roots_and_known_endpoints(self):
+        self.assertEqual(build_models_endpoint("https://api.example.com/v1"), "https://api.example.com/v1/models")
+        self.assertEqual(build_models_endpoint("https://api.example.com"), "https://api.example.com/v1/models")
+        self.assertEqual(
+            build_models_endpoint("https://api.example.com/v1/images/generations"),
+            "https://api.example.com/v1/models",
+        )
+        self.assertEqual(
+            build_models_endpoint("https://generativelanguage.googleapis.com/v1beta"),
+            "https://generativelanguage.googleapis.com/v1beta/models",
+        )
+
+    def test_extracts_openai_and_gemini_model_ids(self):
+        self.assertEqual(
+            extract_model_ids({"data": [{"id": "gpt-image-2"}, {"id": "gpt-image-1"}]}),
+            ["gpt-image-2", "gpt-image-1"],
+        )
+        self.assertEqual(
+            extract_model_ids({"models": [{"name": "models/gemini-image"}, {"name": "models/gemini-image"}]}),
+            ["gemini-image"],
+        )
+
     def test_custom_api_type_is_preserved(self):
         self.assertEqual(_normalize_api_type("custom_endpoint", is_video=False), "custom_endpoint")
         self.assertEqual(_normalize_api_type("自定义", is_video=False), "custom_endpoint")
@@ -881,6 +905,51 @@ class CustomEndpointProviderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.posts[0]["json"]["prompt"], "draw a cat")
         self.assertEqual(session.posts[0]["json"]["size"], "1024x1024")
 
+    async def test_openai_image_defaults_to_square_standard_size(self):
+        endpoint = "https://api.example.com/v1/images/generations"
+        provider, session = self._provider(
+            endpoint,
+            {"data": [{"url": "https://cdn.example.com/out.png"}]},
+            provider_cls=OpenAIProvider,
+        )
+
+        await provider.generate_image("draw a cat")
+
+        self.assertEqual(session.posts[0]["json"]["size"], "1024x1024")
+        self.assertNotIn("aspect_ratio", session.posts[0]["json"])
+
+    async def test_openai_image_maps_aspect_ratio_to_standard_size(self):
+        endpoint = "https://api.example.com/v1/images/generations"
+        provider, portrait_session = self._provider(
+            endpoint,
+            {"data": [{"url": "https://cdn.example.com/portrait.png"}]},
+            provider_cls=OpenAIProvider,
+        )
+        await provider.generate_image("portrait", aspect_ratio="9:16")
+        self.assertEqual(portrait_session.posts[0]["json"]["size"], "1024x1536")
+        self.assertNotIn("aspect_ratio", portrait_session.posts[0]["json"])
+
+        provider, landscape_session = self._provider(
+            endpoint,
+            {"data": [{"url": "https://cdn.example.com/landscape.png"}]},
+            provider_cls=OpenAIProvider,
+        )
+        await provider.generate_image("landscape", aspect_ratio="16:9")
+        self.assertEqual(landscape_session.posts[0]["json"]["size"], "1536x1024")
+
+    async def test_openai_image_preserves_explicit_size(self):
+        endpoint = "https://api.example.com/v1/images/generations"
+        provider, session = self._provider(
+            endpoint,
+            {"data": [{"url": "https://cdn.example.com/out.png"}]},
+            provider_cls=OpenAIProvider,
+        )
+
+        await provider.generate_image("draw a cat", size="1024x1536", aspect_ratio="16:9")
+
+        self.assertEqual(session.posts[0]["json"]["size"], "1024x1536")
+        self.assertNotIn("aspect_ratio", session.posts[0]["json"])
+
     async def test_custom_image_payload_uses_siliconflow_reference_fields(self):
         endpoint = "https://api.example.com/v1/images/generations"
         provider, session = self._provider(endpoint, {"images": [{"url": "https://cdn.example.com/out.png"}]})
@@ -1035,10 +1104,11 @@ class CustomEndpointProviderTest(unittest.IsolatedAsyncioTestCase):
     async def test_short_prompts_and_custom_endpoint_queries_do_not_leak_to_logs(self):
         short_prompt = "draw a cat"
         query_secret = "AIzaSyQuerySecret123456789"
+        query_size = "private-size-value"
         cases = [
             (
                 CustomEndpointProvider,
-                "https://api.example.com/v1/images/generations?api_key=" + query_secret + "&size=1024x1024",
+                "https://api.example.com/v1/images/generations?api_key=" + query_secret + "&size=" + query_size,
                 {"data": [{"url": "https://cdn.example.com/custom.png"}]},
                 lambda payload: payload["prompt"],
             ),
@@ -1082,7 +1152,7 @@ class CustomEndpointProviderTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(short_prompt, self._prompt_log_text())
                 self.assertNotIn(short_prompt, self._request_summary_log_text())
                 self.assertNotIn(query_secret, logs)
-                self.assertNotIn("1024x1024", logs)
+                self.assertNotIn(query_size, logs)
                 if provider_cls is not OpenAIChatProvider:
                     summary_logs = self._request_summary_log_text()
                     self.assertTrue(

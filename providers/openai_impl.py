@@ -17,6 +17,28 @@ from .base import (
 
 class OpenAIProvider(BaseProvider):
 
+    def _normalize_image_api_kwargs(self, kwargs: Any) -> dict:
+        params = dict(kwargs)
+        aspect_ratio = str(params.pop("aspect_ratio", "") or "").strip()
+        size = str(params.get("size", "") or "").strip()
+        if size:
+            params["size"] = size
+            return params
+
+        try:
+            width_text, height_text = aspect_ratio.lower().replace("x", ":").split(":", 1)
+            ratio = float(width_text) / float(height_text)
+        except (TypeError, ValueError, ZeroDivisionError):
+            ratio = 1.0
+
+        if ratio < 0.9:
+            params["size"] = "1024x1536"
+        elif ratio > 1.1:
+            params["size"] = "1536x1024"
+        else:
+            params["size"] = "1024x1024"
+        return params
+
     async def _get_image_bytes(self, image_path_or_url: str) -> bytes:
         """拦截网络图片下载，对抗防盗链"""
         if image_path_or_url.startswith("data:image"):
@@ -58,7 +80,9 @@ class OpenAIProvider(BaseProvider):
 
         # 🚀 剥离内置参数，剩下的全是用户或 LLM 透传的高级参数
         internal_keys = {"user_refs", "user_ref", "persona_refs", "persona_ref"}
-        api_kwargs = {k: v for k, v in kwargs.items() if k not in internal_keys}
+        api_kwargs = self._normalize_image_api_kwargs(
+            {k: v for k, v in kwargs.items() if k not in internal_keys}
+        )
 
         if ref_images:
             url = build_image_edits_endpoint(base_url)
