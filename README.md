@@ -77,6 +77,8 @@ https://github.com/diaomin66/astrbot_plugin_omnidraw/
 
 `openai_image` 会按 Images API 发送顶层 `model`、`prompt`、`n`、`size` 等参数，不会透传非标准的 `aspect_ratio`。未明确填写 `size` 时，方图默认 `1024x1024`，竖图比例映射为 `1024x1536`，横图比例映射为 `1536x1024`。
 
+启用副脑后，副脑会根据画面构图从上述三种尺寸中选择 `size`；用户显式填写的 `size` 或 `aspect_ratio` 优先。副脑模型必须来自所选副脑节点的 `available_models`，配置页会直接显示该模型池供选择，留空或旧配置失效时使用模型池第一项。
+
 然后在“路由 / 链路”里把：
 
 - 文生图链路指向你的画图节点。

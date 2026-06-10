@@ -386,8 +386,8 @@
       "optimizer_model": {
         "description": "副脑模型名",
         "type": "string",
-        "hint": "用于优化提示词的模型名，例如 gpt-4o-mini、gemini-3-pro-preview。",
-        "default": "gpt-4o-mini"
+        "hint": "从副脑节点的 available_models 中选择；留空时自动使用模型池第一项。",
+        "default": ""
       },
       "optimizer_timeout": {
         "description": "副脑超时（秒）",

@@ -152,8 +152,6 @@ class PluginConfig:
         }
 
         optimizer_model = str(opt_conf.get("optimizer_model", "")).strip()
-        if not optimizer_model and providers:
-            optimizer_model = providers[0].model
         usable_users = _merge_unique_values(
             perm_conf.get("usable_users", ""),
             perm_conf.get("access_users", ""),
@@ -234,7 +232,7 @@ class PluginConfig:
             chains=chains,
             presets=presets_dict,
             enable_optimizer=_to_bool(opt_conf.get("enable_optimizer", True)),
-            optimizer_model=optimizer_model or "gpt-4o-mini",
+            optimizer_model=optimizer_model,
             optimizer_timeout=_to_float(opt_conf.get("optimizer_timeout", 15.0), 15.0, minimum=1.0),
             max_batch_count=_to_int(opt_conf.get("max_batch_count", 0), 0, minimum=0),
             persona_name=active_persona.name,

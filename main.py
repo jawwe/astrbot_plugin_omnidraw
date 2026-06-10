@@ -502,7 +502,7 @@ class OmniDrawPlugin(Star):
                 "enable_optimizer": True,
                 "optimizer_style": "手机日常原生感",
                 "chain_optimizer": "node_1",
-                "optimizer_model": "gpt-4o-mini",
+                "optimizer_model": "",
                 "optimizer_timeout": 15,
                 "max_batch_count": 0,
                 "optimizer_custom_prompt": "",
@@ -2244,6 +2244,12 @@ class OmniDrawPlugin(Star):
             prompt, kwargs = self.cmd_parser.parse(message)
             if not prompt and safe_refs:
                 prompt = "根据参考图生成一张自然、清晰、符合原图语义的图片。"
+            optimized = await self.prompt_optimizer.optimize(prompt, count=1, session=session)
+            optimized_result = optimized[0] if optimized else None
+            if optimized_result:
+                prompt = optimized_result.prompt
+                if "size" not in kwargs and "aspect_ratio" not in kwargs and optimized_result.size:
+                    kwargs["size"] = optimized_result.size
             param_count = len(kwargs)
             if safe_refs:
                 kwargs["user_refs"] = safe_refs
@@ -2299,8 +2305,18 @@ class OmniDrawPlugin(Star):
         started_at = time.perf_counter()
         async with aiohttp.ClientSession() as session:
             optimized_actions = await self.prompt_optimizer.optimize(user_input, count=1, session=session)
-            final_prompt, extra_kwargs = self.persona_manager.build_persona_prompt(optimized_actions[0] if optimized_actions else user_input)
+            optimized_result = optimized_actions[0] if optimized_actions else None
+            final_prompt, extra_kwargs = self.persona_manager.build_persona_prompt(
+                optimized_result.prompt if optimized_result else user_input
+            )
             extra_kwargs.update(kwargs)
+            if (
+                optimized_result
+                and "size" not in extra_kwargs
+                and "aspect_ratio" not in extra_kwargs
+                and optimized_result.size
+            ):
+                extra_kwargs["size"] = optimized_result.size
 
             raw_refs = self._get_event_images(event)
             target_refs = raw_refs if raw_refs else self.plugin_config.persona_ref_images
@@ -2415,8 +2431,8 @@ class OmniDrawPlugin(Star):
                 chain_to_use = "selfie" if self.plugin_config.chains.get("selfie") else "text2img"
                 chain_manager = ChainManager(self.plugin_config, session)
                 tasks = []
-                for optimized_action in optimized_actions:
-                    final_prompt, kwargs = self.persona_manager.build_persona_prompt(optimized_action)
+                for optimized_result in optimized_actions:
+                    final_prompt, kwargs = self.persona_manager.build_persona_prompt(optimized_result.prompt)
                     if safe_refs:
                         kwargs["user_refs"] = safe_refs
                         if not raw_refs:
@@ -2425,6 +2441,8 @@ class OmniDrawPlugin(Star):
                         kwargs["aspect_ratio"] = aspect_ratio
                     if size:
                         kwargs["size"] = size
+                    elif not aspect_ratio and optimized_result.size:
+                        kwargs["size"] = optimized_result.size
                     kwargs.update(extra_param_kwargs)
                     tasks.append(chain_manager.run_chain_with_metadata(chain_to_use, final_prompt, **kwargs))
                 results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -2471,18 +2489,26 @@ class OmniDrawPlugin(Star):
                 optimized_actions = await self.prompt_optimizer.optimize(prompt, count, session=session)
                 safe_refs = await self._process_and_save_images(self._get_event_images(event), session=session)
 
-                kwargs = {"user_refs": safe_refs} if safe_refs else {}
+                base_kwargs = {"user_refs": safe_refs} if safe_refs else {}
                 if aspect_ratio:
-                    kwargs["aspect_ratio"] = aspect_ratio
+                    base_kwargs["aspect_ratio"] = aspect_ratio
                 if size:
-                    kwargs["size"] = size
-                kwargs.update(self._parse_extra_params(extra_params))
+                    base_kwargs["size"] = size
+                base_kwargs.update(self._parse_extra_params(extra_params))
 
                 chain_manager = ChainManager(self.plugin_config, session)
-                tasks = [
-                    chain_manager.run_chain_with_metadata("text2img", optimized_action, **kwargs)
-                    for optimized_action in optimized_actions
-                ]
+                tasks = []
+                for optimized_result in optimized_actions:
+                    request_kwargs = dict(base_kwargs)
+                    if "size" not in request_kwargs and "aspect_ratio" not in request_kwargs and optimized_result.size:
+                        request_kwargs["size"] = optimized_result.size
+                    tasks.append(
+                        chain_manager.run_chain_with_metadata(
+                            "text2img",
+                            optimized_result.prompt,
+                            **request_kwargs,
+                        )
+                    )
                 results = await asyncio.gather(*tasks, return_exceptions=True)
 
             valid_results = [result for result in results if self._get_image_result_url(result)]

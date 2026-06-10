@@ -130,6 +130,7 @@ openai_impl_module = importlib.import_module(f"{PACKAGE_NAME}.providers.openai_i
 openai_chat_module = importlib.import_module(f"{PACKAGE_NAME}.providers.openai_chat_impl")
 provider_factory_module = importlib.import_module(f"{PACKAGE_NAME}.providers")
 chain_manager_module = importlib.import_module(f"{PACKAGE_NAME}.core.chain_manager")
+prompt_optimizer_module = importlib.import_module(f"{PACKAGE_NAME}.core.prompt_optimizer")
 video_manager_module = importlib.import_module(f"{PACKAGE_NAME}.core.video_manager")
 main_module = importlib.import_module(f"{PACKAGE_NAME}.main")
 
@@ -152,6 +153,7 @@ CustomEndpointProvider = custom_endpoint_module.CustomEndpointProvider
 GeminiOfficialProvider = gemini_official_module.GeminiOfficialProvider
 OpenAIProvider = openai_impl_module.OpenAIProvider
 OpenAIChatProvider = openai_chat_module.OpenAIChatProvider
+PromptOptimizer = prompt_optimizer_module.PromptOptimizer
 
 
 def _long_b64() -> str:
@@ -170,6 +172,10 @@ class FakeResponse:
         if isinstance(self.payload, str):
             return json.loads(self.payload)
         return self.payload
+
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise RuntimeError(f"HTTP {self.status}")
 
 
 class FakePost:
@@ -196,6 +202,98 @@ class FakeSession:
     def get(self, url, **kwargs):
         self.gets.append({"url": url, **kwargs})
         return FakePost(self.response)
+
+
+class PromptOptimizerTest(unittest.IsolatedAsyncioTestCase):
+    def _config(self, provider, enabled=True, optimizer_model=""):
+        return types.SimpleNamespace(
+            enable_optimizer=enabled,
+            chains={"optimizer": [provider.id]},
+            providers=[provider],
+            get_provider=lambda provider_id: provider if provider_id == provider.id else None,
+            optimizer_model=optimizer_model,
+            optimizer_style="手机日常原生感",
+            optimizer_custom_prompt="",
+            optimizer_timeout=15,
+        )
+
+    async def test_uses_available_model_and_returns_selected_size(self):
+        provider = ProviderConfig(
+            id="optimizer-node",
+            api_type="openai_chat",
+            base_url="https://api.example.com/v1",
+            api_keys=["test-key"],
+            model="image-model",
+            available_models=["text-model-from-pool", "another-model"],
+            timeout=30,
+        )
+        response = {
+            "choices": [{"message": {"content": json.dumps({
+                "subject_appearance": "a cat",
+                "pose_and_action": "sitting by a window",
+                "size": "1024x1536",
+            })}}]
+        }
+        session = FakeSession(FakeResponse(response))
+
+        results = await PromptOptimizer(self._config(provider)).optimize("draw a cat", session=session)
+
+        self.assertEqual(session.posts[0]["json"]["model"], "text-model-from-pool")
+        self.assertEqual(results[0].size, "1024x1536")
+        self.assertIn("a cat", results[0].prompt)
+
+    async def test_invalid_configured_model_falls_back_to_model_pool(self):
+        provider = ProviderConfig(
+            id="optimizer-node",
+            api_type="openai_chat",
+            base_url="https://api.example.com/v1",
+            api_keys=["test-key"],
+            model="image-model",
+            available_models=["pool-model"],
+            timeout=30,
+        )
+        response = {"choices": [{"message": {"content": '{"pose_and_action":"standing","size":"1536x1024"}'}}]}
+        session = FakeSession(FakeResponse(response))
+
+        await PromptOptimizer(self._config(provider, optimizer_model="gpt-4o-mini")).optimize(
+            "standing",
+            session=session,
+        )
+
+        self.assertEqual(session.posts[0]["json"]["model"], "pool-model")
+
+    async def test_invalid_generated_size_falls_back_to_square(self):
+        provider = ProviderConfig(
+            id="optimizer-node",
+            api_type="openai_chat",
+            base_url="https://api.example.com/v1",
+            api_keys=["test-key"],
+            model="image-model",
+            available_models=["pool-model"],
+            timeout=30,
+        )
+        response = {"choices": [{"message": {"content": '{"pose_and_action":"standing","size":"2048x2048"}'}}]}
+        session = FakeSession(FakeResponse(response))
+
+        results = await PromptOptimizer(self._config(provider)).optimize("standing", session=session)
+
+        self.assertEqual(results[0].size, "1024x1024")
+
+    async def test_disabled_optimizer_returns_prompt_without_size(self):
+        provider = ProviderConfig(
+            id="optimizer-node",
+            api_type="openai_chat",
+            base_url="https://api.example.com/v1",
+            api_keys=["test-key"],
+            model="image-model",
+            available_models=["pool-model"],
+            timeout=30,
+        )
+
+        results = await PromptOptimizer(self._config(provider, enabled=False)).optimize("draw a cat")
+
+        self.assertEqual(results[0].prompt, "draw a cat")
+        self.assertEqual(results[0].size, "")
 
 
 class CustomEndpointHelpersTest(unittest.TestCase):

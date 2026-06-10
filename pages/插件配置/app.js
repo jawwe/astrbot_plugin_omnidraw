@@ -40,7 +40,7 @@ const mockConfig = {
         enable_optimizer: true,
         optimizer_style: "手机日常原生感",
         chain_optimizer: "node_1",
-        optimizer_model: "gpt-4o-mini",
+        optimizer_model: "",
         optimizer_timeout: 15,
         max_batch_count: 0,
         optimizer_custom_prompt: ""
@@ -776,6 +776,22 @@ function renderSelectors() {
     renderBackupTo("video");
 }
 
+function renderOptimizerModels() {
+    const select = byId("opt_model");
+    if (!select) return;
+    const providerId = String(byId("opt_chain")?.value || state.optimizer_config.chain_optimizer || "").trim();
+    const provider = state.providers.find((item) => String(item.id || "").trim() === providerId);
+    const models = normalizeModelList(provider?.available_models || []);
+    const configured = String(state.optimizer_config.optimizer_model || "").trim();
+    const selected = models.includes(configured) ? configured : (models[0] || "");
+    state.optimizer_config.optimizer_model = selected;
+    select.innerHTML = models.length
+        ? models.map((model) => `<option value="${escapeHtml(model)}">${escapeHtml(model)}</option>`).join("")
+        : '<option value="">模型池为空</option>';
+    select.value = selected;
+    select.disabled = models.length === 0;
+}
+
 function renderPersonaProfiles() {
     const container = byId("persona-profiles-container");
     if (!container) return;
@@ -837,6 +853,7 @@ function renderPresets() {
 function renderProviders() {
     const html = state.providers.map((p, i) => renderProviderCard(p, i, false)).join("");
     byId("providers-container").innerHTML = html || '<div class="empty-state">尚未配置图像节点</div>';
+    renderOptimizerModels();
     updateMetrics();
 }
 
@@ -942,7 +959,7 @@ function bindBasicFields() {
     byId("opt_enable").checked = Boolean(state.optimizer_config.enable_optimizer);
     byId("opt_style").value = state.optimizer_config.optimizer_style || "手机日常原生感";
     byId("opt_chain").value = state.optimizer_config.chain_optimizer || "node_1";
-    byId("opt_model").value = state.optimizer_config.optimizer_model || "gpt-4o-mini";
+    renderOptimizerModels();
     byId("opt_timeout").value = state.optimizer_config.optimizer_timeout || 15;
     byId("opt_batch").value = state.optimizer_config.max_batch_count || 0;
     byId("opt_custom").value = state.optimizer_config.optimizer_custom_prompt || "";
@@ -1238,6 +1255,10 @@ function setupEventDelegation() {
             }
             const inputId = chip.getAttribute("data-input");
             byId(inputId).value = chip.getAttribute("data-id");
+            if (inputId === "opt_chain") {
+                state.optimizer_config.chain_optimizer = byId(inputId).value;
+                renderOptimizerModels();
+            }
             document.querySelectorAll(`.selector-chip[data-input="${inputId}"]`).forEach((item) => item.classList.remove("active"));
             chip.classList.add("active");
             setDirty();
@@ -1480,7 +1501,7 @@ async function init() {
     state.optimizer_config.enable_optimizer = deepFind(opt, ["enable_optimizer"], true);
     state.optimizer_config.optimizer_style = deepFind(opt, ["optimizer_style"], "手机日常原生感");
     state.optimizer_config.chain_optimizer = deepFind(opt, ["chain_optimizer"], "node_1");
-    state.optimizer_config.optimizer_model = deepFind(opt, ["optimizer_model"], "gpt-4o-mini");
+    state.optimizer_config.optimizer_model = deepFind(opt, ["optimizer_model"], "");
     state.optimizer_config.optimizer_timeout = parseFloat(deepFind(opt, ["optimizer_timeout"], 15)) || 15;
     state.optimizer_config.max_batch_count = parseInt(deepFind(opt, ["max_batch_count"], 0), 10) || 0;
     state.optimizer_config.optimizer_custom_prompt = deepFind(opt, ["optimizer_custom_prompt"]);

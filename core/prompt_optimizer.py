@@ -3,30 +3,46 @@ import json
 import re
 import aiohttp
 import asyncio
+from dataclasses import dataclass
 from typing import Optional
 from astrbot.api import logger
 from ..models import PluginConfig
 from ..providers.base import build_chat_completions_endpoint, next_api_key
 
+VALID_IMAGE_SIZES = {"1024x1024", "1024x1536", "1536x1024"}
+
+
+@dataclass(frozen=True)
+class OptimizedPrompt:
+    prompt: str
+    size: str = ""
+
+
 class PromptOptimizer:
     def __init__(self, config: PluginConfig):
         self.config = config
 
-    async def optimize(self, raw_action: str, count: int = 1, session: Optional[aiohttp.ClientSession] = None) -> list:
+    async def optimize(self, raw_action: str, count: int = 1, session: Optional[aiohttp.ClientSession] = None) -> list[OptimizedPrompt]:
         if not getattr(self.config, "enable_optimizer", True):
-            return [raw_action] * count
+            return [OptimizedPrompt(raw_action)] * count
 
-        if not raw_action or raw_action.strip() == "": return [raw_action] * count
+        if not raw_action or raw_action.strip() == "": return [OptimizedPrompt(raw_action)] * count
 
         chain = self.config.chains.get("optimizer", [])
         provider = self.config.get_provider(chain[0]) if chain else (self.config.providers[0] if self.config.providers else None)
         if not provider or not provider.base_url:
-            return [raw_action] * count
+            return [OptimizedPrompt(raw_action)] * count
 
         endpoint = build_chat_completions_endpoint(provider.base_url)
         api_key = next_api_key(provider.id, provider.api_keys)
         if not endpoint or not api_key:
-            return [raw_action] * count
+            return [OptimizedPrompt(raw_action)] * count
+        available_models = [str(model).strip() for model in provider.available_models if str(model).strip()]
+        configured_model = str(getattr(self.config, "optimizer_model", "") or "").strip()
+        optimizer_model = configured_model if configured_model in available_models else ""
+        optimizer_model = optimizer_model or (available_models[0] if available_models else str(provider.model or "").strip())
+        if not optimizer_model:
+            return [OptimizedPrompt(raw_action)] * count
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
         # ==========================================
@@ -115,7 +131,8 @@ class PromptOptimizer:
   "environment_and_scene": "{style_data['environment']}",
   "lighting_and_mood": "{style_data['lighting']}",
   "technical_specs": "{style_data['camera']}",
-  "realism_and_quality_guardrails": "{style_data['quality']}; {universal_quality_guardrails}"
+  "realism_and_quality_guardrails": "{style_data['quality']}; {universal_quality_guardrails}",
+  "size": "1024x1024"
 }}"""
 
         if count == 1:
@@ -128,6 +145,7 @@ CRITICAL RULES:
 4. ABSOLUTELY NO collages, grids, or multiple views. Describe exactly ONE single frozen moment.
 5. STYLE ADHERENCE: Strictly follow the aesthetics, materials, lighting, anatomy, skin, and realism guardrails described in the output format.
 6. Prefer concrete visual nouns and camera-language over abstract adjectives. Keep the prompt useful for an image model.
+7. The size value MUST be exactly one of: 1024x1024, 1024x1536, 1536x1024. Choose square, portrait, or landscape to match the composition instead of blindly copying the example.
 OUTPUT FORMAT (Use these exact keys):
 {base_json_struct}"""
         else:
@@ -140,6 +158,7 @@ CRITICAL RULES:
 4. ANTI-COLLAGE RULE: Each JSON object represents ONE SINGLE IMAGE. Pick exactly ONE specific pose and ONE camera angle per object.
 5. STYLE ADHERENCE: Strictly follow the aesthetics, materials, lighting, anatomy, skin, and realism guardrails described in the output format.
 6. Each variation must be visually distinct while remaining natural and physically plausible.
+7. Every result MUST include size as exactly one of: 1024x1024, 1024x1536, 1536x1024. Choose it independently for that composition instead of blindly copying the example.
 
 OUTPUT FORMAT:
 {{
@@ -150,11 +169,11 @@ OUTPUT FORMAT:
 }}"""
 
         payload = {
-            "model": self.config.optimizer_model or provider.model,
+            "model": optimizer_model,
             "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": raw_action}],
-            "max_tokens": 4000 if count > 1 else 2500, 
+            "max_tokens": 4000 if count > 1 else 2500,
             "temperature": 0.8,
-            "response_format": {"type": "json_object"} 
+            "response_format": {"type": "json_object"}
         }
 
         session_obj = session
@@ -166,7 +185,7 @@ OUTPUT FORMAT:
         try:
             try:
                 timeout_val = self.config.optimizer_timeout * (1.5 if count > 1 else 1.0)
-                logger.info(f"🧠 [副脑] 正在以【{style_choice}】风格重构提示词 (模型: {self.config.optimizer_model})")
+                logger.info(f"🧠 [副脑] 正在以【{style_choice}】风格重构提示词 (模型: {optimizer_model})")
 
                 async with session_obj.post(endpoint, headers=headers, json=payload, timeout=timeout_val) as resp:
                     resp.raise_for_status()
@@ -195,7 +214,7 @@ OUTPUT FORMAT:
                         except Exception as e:
                             logger.warning(f"⚠️ [副脑] 原生 JSON 解析失败, 启动无敌抢救模式... 错误: {e}")
                             fallback_item = {}
-                            keys = ["subject_appearance", "clothing_and_accessories", "pose_and_action", "environment_and_scene", "lighting_and_mood", "technical_specs", "realism_and_quality_guardrails"]
+                            keys = ["subject_appearance", "clothing_and_accessories", "pose_and_action", "environment_and_scene", "lighting_and_mood", "technical_specs", "realism_and_quality_guardrails", "size"]
 
                             search_text = raw_content
                             for key in keys:
@@ -242,19 +261,22 @@ OUTPUT FORMAT:
 
                                 master_prompt = f"{anti_collage}, " + ", ".join(parts)
                                 master_prompt = re.sub(r'\s+', ' ', master_prompt)
-                                results.append(master_prompt)
+                                selected_size = str(item.get("size", "") or "").strip()
+                                if selected_size not in VALID_IMAGE_SIZES:
+                                    selected_size = "1024x1024"
+                                results.append(OptimizedPrompt(master_prompt, selected_size))
 
                         while len(results) < count:
-                            results.append(results[0] if results else raw_action)
+                            results.append(results[0] if results else OptimizedPrompt(raw_action))
 
                         logger.info(f"✨ [副脑] 成功重构并提取 {len(results[:count])} 组【{style_choice}】提示词！")
                         return results[:count]
 
             except Exception as e:
                 logger.warning(f"⚠️ [副脑降级] ({str(e)})")
-                return [raw_action] * count
+                return [OptimizedPrompt(raw_action)] * count
 
-            return [raw_action] * count
+            return [OptimizedPrompt(raw_action)] * count
         finally:
             if close_session and session_obj is not None:
                 await session_obj.close()
